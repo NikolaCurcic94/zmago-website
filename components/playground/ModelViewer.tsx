@@ -3,7 +3,7 @@
 import { Canvas, useThree } from "@react-three/fiber";
 import { Bounds, Center, OrbitControls, useGLTF, useProgress } from "@react-three/drei";
 import { Component, Suspense, memo, useEffect, useMemo, useState, type ReactNode } from "react";
-import { NeutralToneMapping, PerspectiveCamera, Quaternion, Vector3 } from "three";
+import { NeutralToneMapping, PerspectiveCamera, Quaternion, type Vector3 } from "three";
 import { MODEL_URL } from "@/content/playground";
 import { createValueStore, type ValueStore } from "@/lib/valueStore";
 import {
@@ -16,13 +16,10 @@ import {
   wingQuaternion,
   upperJawAngle,
 } from "./jawRig";
-import { ModelAmbientOcclusion } from "./ModelAmbientOcclusion";
-import { buildZmago, ZmagoLighting } from "./zmagoModel";
+import { ModelEffects } from "./ModelEffects";
+import { buildZmago, HOME_DIRECTION, ZmagoLighting } from "./zmagoModel";
 import { ViewerStatus } from "./ViewerStatus";
 import styles from "./ModelViewer.module.scss";
-
-/** Direction the camera looks from on first load and after a reset (head-side three-quarter, slightly above). */
-const HOME_DIRECTION = new Vector3(-0.9, 0.5, 1).normalize();
 
 /** The part of OrbitControls this file uses. */
 type OrbitControlsLike = { target: Vector3; update: () => void };
@@ -124,14 +121,16 @@ const ViewerScene = memo(function ViewerScene({
       <ModelErrorBoundary>
         <Canvas
           frameloop="demand"
-          dpr={[1, 2]}
+          // Twice the size on ordinary screens too, scaled down by the browser: clean, sharp brick edges.
+          // ModelEffects lowers it where that proves too slow.
+          dpr={2}
           camera={{ fov: 35, near: 0.1, far: 1000, position: HOME_DIRECTION.clone().multiplyScalar(10).toArray() }}
-          gl={{ antialias: true, alpha: true }}
+          gl={{ antialias: false, alpha: true }} // ModelEffects antialiases the picture itself
           onCreated={({ gl }) => {
             // Neutral keeps the brick colours (blue, pearl gold) truer than ACES.
             gl.toneMapping = NeutralToneMapping;
-            // Slightly under 1 so near-white bricks keep their shading instead of glowing.
-            gl.toneMappingExposure = 0.85;
+            // Under 1 so the glossy white bricks keep their shading instead of glowing (as in the hero video).
+            gl.toneMappingExposure = 0.72;
           }}
         >
           <ZmagoLighting />
@@ -149,8 +148,8 @@ const ViewerScene = memo(function ViewerScene({
                 />
               </Center>
             </Bounds>
-            {/* Soft contact shadows at the joints between parts; mounts once the model is in. */}
-            <ModelAmbientOcclusion />
+            {/* Contact shadows and brick edges; mounts once the model is in. */}
+            <ModelEffects />
           </Suspense>
           <OrbitControls makeDefault enableDamping dampingFactor={0.08} />
           <KeyboardOrbit />
@@ -182,9 +181,15 @@ function Dragon({
   const { scene } = useGLTF(MODEL_URL);
   const invalidate = useThree((s) => s.invalidate);
   // A rigged clone with its own plastic materials, so the cached GLB stays pristine.
-  const { model, materials, jaws, head, neck, paws, fingers, tail, wings } = useMemo(() => buildZmago(scene), [scene]);
+  const { model, materials, geometries, jaws, head, neck, paws, fingers, tail, wings } = useMemo(() => buildZmago(scene), [scene]);
 
-  useEffect(() => () => materials.forEach((material) => material.dispose()), [materials]);
+  useEffect(
+    () => () => {
+      materials.forEach((material) => material.dispose());
+      geometries.forEach((geometry) => geometry.dispose());
+    },
+    [materials, geometries],
+  );
 
   // One jaw value turns both pivots about their hinges. It depends on the Jaw slider only —
   // moving the head never moves the jaw (the sliders themselves keep the pair collision-free).

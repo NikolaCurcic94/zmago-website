@@ -1,7 +1,10 @@
 "use client";
 
-import { Environment, Lightformer } from "@react-three/drei";
-import { Color, LinearSRGBColorSpace, Mesh, MeshStandardMaterial, Vector3, type Material, type Object3D } from "three";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useRef } from "react";
+import { Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator, Vector3, type BufferGeometry, type Camera, type DirectionalLight, type Material, type Object3D, type Scene, type WebGLRenderer } from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { mergeByJoint } from "./mergeByJoint";
 import {
   applyExportPoseFixes,
   rigFingers,
@@ -20,63 +23,57 @@ import {
 const EXPORT_LEFTOVERS = ["Cube"];
 
 /**
- * LEGO ABS plastic, applied in the viewer only (the GLB and Blender stay as they are).
- * The export carries no roughness (the idr_tools node doesn't survive glTF), so three.js
- * falls back to fully matte 1.0. Metalness stays 0 (Pearl Gold aside, see toGold); MeshStandardMaterial's fixed
- * dielectric F0 of 0.04 (IOR 1.5) already matches ABS (IOR ~1.54), so no physical
- * material, specular/IOR override or clearcoat is needed — clearcoat reads as wet.
+ * Glossy LEGO ABS, after the hero video: true brick colours under a thin clear coat that carries the crisp
+ * reflections, applied in the viewer only (the GLB and Blender stay as they are). Keyed by the LEGO colour in the
+ * material's name; `env` scales the reflected room (white needs more of it, or its shaded sides read as grey).
  */
-function plasticRoughness(materialName: string): number {
-  // Textured slope tops are grainy on real bricks: keep them a little more matte.
-  if (/slope/i.test(materialName)) return 0.42;
-  return 0.3;
+const PLASTICS: readonly { match: RegExp; color: string; roughness: number; env: number }[] = [
+  { match: /pearl gold/i, color: "#e0a24a", roughness: 0.35, env: 1 },
+  { match: /dark blue/i, color: "#0a3463", roughness: 0.08, env: 1 },
+  { match: /blue/i, color: "#2f60c2", roughness: 0.08, env: 1 },
+  { match: /white/i, color: "#ffffff", roughness: 0.08, env: 1.87 },
+  { match: /red/i, color: "#b10f0f", roughness: 0.24, env: 1 },
+  { match: /yellow/i, color: "#f2c31c", roughness: 0.24, env: 1 },
+];
+/** Textured slope tops are grainy on real bricks: a little more matte. */
+const SLOPE_ROUGHNESS = 0.14;
+const COAT_ROUGHNESS = 0.04;
+/** A little above ABS's own 1.54: live, at screen size, true-to-life reflections read as too faint. */
+const REFLECTANCE_IOR = 1.7;
+
+function toPlastic(source: Material): Material {
+  const plastic = PLASTICS.find(({ match }) => match.test(source.name));
+  if (!plastic || !(source instanceof MeshStandardMaterial)) return source.clone();
+  return new MeshPhysicalMaterial({
+    name: source.name,
+    color: plastic.color,
+    roughness: plastic.roughness + (/slope/i.test(source.name) ? SLOPE_ROUGHNESS : 0),
+    metalness: 0,
+    clearcoat: 1,
+    clearcoatRoughness: COAT_ROUGHNESS,
+    envMapIntensity: plastic.env,
+    ior: REFLECTANCE_IOR,
+    side: source.side,
+  });
 }
-
-/**
- * Pearl Gold, a little metallic: warmer and brighter than the export's flat ochre (linear 0.60 / 0.33 / 0.02),
- * partly metal so the studio environment's highlights run across it, but mostly still its own colour, so it
- * never drops to bronze where nothing bright is reflected. The same standard material: no extra cost to draw.
- * Textured slopes stay a little rougher, as on the real bricks.
- */
-const GOLD = new Color().setRGB(0.82, 0.5, 0.08, LinearSRGBColorSpace);
-const GOLD_METALNESS = 0.3;
-const GOLD_ENV_INTENSITY = 1.6;
-const GOLD_ROUGHNESS = 0.28;
-const GOLD_SLOPE_ROUGHNESS = 0.38;
-
-function toGold(material: MeshStandardMaterial): void {
-  material.color.copy(GOLD);
-  material.metalness = GOLD_METALNESS;
-  material.envMapIntensity = GOLD_ENV_INTENSITY;
-  material.roughness = /slope/i.test(material.name) ? GOLD_SLOPE_ROUGHNESS : GOLD_ROUGHNESS;
-}
-
 /**
  * The rigged Zmago: a clone of the loaded GLB scene (geometry shared) with its own plastic copies of the
- * materials — so the cached GLB stays pristine — and every joint pivot built on it. Dispose `materials`
- * when the model is dropped.
+ * materials — so the cached GLB stays pristine — and every joint pivot built on it. Bricks that always move
+ * together are merged, to draw in far fewer calls. Dispose `materials` and `geometries` when the model is dropped.
  */
 export function buildZmago(scene: Object3D) {
   const clone = scene.clone();
   for (const name of EXPORT_LEFTOVERS) clone.getObjectByName(name)?.removeFromParent();
 
   const copies = new Map<Material, Material>();
-  const toPlastic = (source: Material): Material => {
+  const plasticFor = (source: Material): Material => {
     let copy = copies.get(source);
-    if (!copy) {
-      copy = source.clone();
-      // Only fill in what the export left at glTF defaults; authored values win.
-      if (copy instanceof MeshStandardMaterial && copy.metalness === 0 && copy.roughness === 1 && !copy.roughnessMap) {
-        if (/pearl gold/i.test(copy.name)) toGold(copy);
-        else copy.roughness = plasticRoughness(copy.name);
-      }
-      copies.set(source, copy);
-    }
+    if (!copy) copies.set(source, (copy = toPlastic(source)));
     return copy;
   };
   clone.traverse((object) => {
     if (object instanceof Mesh) {
-      object.material = Array.isArray(object.material) ? object.material.map(toPlastic) : toPlastic(object.material);
+      object.material = Array.isArray(object.material) ? object.material.map(plasticFor) : plasticFor(object.material);
     }
   });
   // Neck, head and jaws back in the pose their limits were measured on (see EXPORT_POSE_FIXES).
@@ -95,48 +92,80 @@ export function buildZmago(scene: Object3D) {
   const tail = rigTail(clone);
   // jnt_wing_left / jnt_wing_right on the shoulder balls, each carrying its front leg's paw pivot.
   const wings = rigWings(clone, paws);
-  return { model: clone, materials: [...copies.values()], jaws, head, neck, paws, fingers, tail, wings };
+  const geometries: BufferGeometry[] = mergeByJoint(clone);
+  return { model: clone, materials: [...copies.values()], geometries, jaws, head, neck, paws, fingers, tail, wings };
 }
 
 export type ZmagoRig = ReturnType<typeof buildZmago>;
 
-/** The Playground camera's home direction (head-side three-quarter, slightly above); the lighting is set up for it. */
-export const ZMAGO_HOME_DIRECTION = new Vector3(-0.9, 0.5, 1).normalize();
+/** Direction the camera looks from on first load (head-side three-quarter, slightly above); the lighting is set up for it. */
+export const HOME_DIRECTION = new Vector3(-0.9, 0.5, 1).normalize();
 
-/**
- * How far to turn the lighting about the vertical axis so a camera looking from `direction` sees the model lit
- * as the Playground's home view does. Lights and reflected environment turn together — it matters for the gold,
- * whose highlights depend on where the bright softboxes sit relative to the camera.
- */
-export function lightingTurnFor(direction: Vector3): number {
-  return Math.atan2(direction.x, direction.z) - Math.atan2(ZMAGO_HOME_DIRECTION.x, ZMAGO_HOME_DIRECTION.z);
+/** Where the key light shines from, seen from the home side (the direction matters, not the distance). */
+const KEY_LIGHT = new Vector3(-6, 9, 7);
+const UP = new Vector3(0, 1, 0);
+/** How strongly the room lights the model, next to the key light. */
+const ROOM_INTENSITY = 0.65;
+/** Blur of the prefiltered room, radians: soft panels, no hard-edged reflections. */
+const ROOM_BLUR = 0.04;
+
+/** How far the lighting is turned about the vertical axis for this camera: it keeps its place relative to the viewer. */
+function lightingTurn(camera: Camera): number {
+  const { x, z } = camera.getWorldDirection(new Vector3());
+  return Math.atan2(-x, -z) - Math.atan2(HOME_DIRECTION.x, HOME_DIRECTION.z);
 }
 
-/** Studio lighting for the model: brick colours stay true, undersides never drop to black. */
-export function ZmagoLighting({ turn = 0 }: { turn?: number }) {
+/** The key light's direction for this camera, world space. */
+export function keyLightFor(camera: Camera, target: Vector3): Vector3 {
+  return target.copy(KEY_LIGHT).applyAxisAngle(UP, lightingTurn(camera));
+}
+
+/**
+ * Light after the hero video's: one warm key from above, and a lit room (three's procedural RoomEnvironment, no download)
+ * that fills the shadows and is what the glossy bricks reflect. The room is drawn and prefiltered once, on mount.
+ * Key and room turn with the camera, so the dragon is lit as in the video from every side, and the reflections
+ * glide over the bricks as it turns.
+ */
+export function ZmagoLighting() {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  const invalidate = useThree((s) => s.invalidate);
+  const key = useRef<DirectionalLight>(null);
+  useEffect(() => {
+    const putOut = lightRoom(gl, scene);
+    invalidate();
+    return putOut;
+  }, [gl, scene, invalidate]);
+  // Before ModelEffects draws the frame (its priority is 1).
+  useFrame(() => {
+    if (key.current) keyLightFor(camera, key.current.position);
+    turnRoom(scene, camera);
+  });
   return (
     <>
-      {/* Sky/ground fill: the ground tone is a lifted cool grey so undersides never drop to black. */}
-      <hemisphereLight args={["#e4e7f5", "#7a7f94", 0.45]} />
-      <ambientLight intensity={0.15} />
-      <group rotation-y={turn}>
-        {/* Key from above the camera's home side, a rim from behind. */}
-        <directionalLight position={[-6, 9, 7]} intensity={1.8} />
-        {/* Neutral rim: glossy plastic mirrors its colour, and the brick colours must stay true. */}
-        <directionalLight position={[6, 3, -6]} intensity={0.7} color="#e9e9ed" />
-        {/* Soft bounce from below-front: keeps shape and shading on the belly and wing undersides. */}
-        <directionalLight position={[2, -7, 4]} intensity={0.45} color="#cfd3e5" />
-      </group>
-      {/* Procedural studio environment: soft fill and highlights, no HDR download. */}
-      <Environment resolution={256} environmentRotation={[0, turn, 0]}>
-        {/* Narrow soft box above the camera side: the clean highlight the glossy plastic picks up. */}
-        <Lightformer form="rect" intensity={1.4} position={[-3, 6, 4]} scale={[6, 1.2, 1]} />
-        {/* Floor bounce card facing up, so the underside picks up reflections too. */}
-        <Lightformer form="rect" intensity={0.6} position={[0, -6, 0]} rotation-x={-Math.PI / 2} scale={[12, 12, 1]} />
-        <Lightformer form="rect" intensity={0.9} position={[0, 5, 5]} scale={[10, 5, 1]} />
-        <Lightformer form="rect" intensity={1} position={[-5, 2, -2]} rotation-y={Math.PI / 2} scale={[8, 4, 1]} />
-        <Lightformer form="rect" intensity={0.2} color="#968ae0" position={[5, 1, -3]} rotation-y={-Math.PI / 2} scale={[8, 4, 1]} />
-      </Environment>
+      <directionalLight ref={key} position={KEY_LIGHT.toArray()} intensity={1.5} color="#fffaf2" />
+      {/* Straight from below: lifts the belly and wing undersides only, which the video never shows. */}
+      <directionalLight position={[0, -1, 0]} intensity={1.1} color="#e6e9f5" />
     </>
   );
+}
+
+function turnRoom(scene: Scene, camera: Camera): void {
+  scene.environmentRotation.y = lightingTurn(camera);
+}
+
+/** Lights the scene with the room; returns its undo. */
+function lightRoom(gl: WebGLRenderer, scene: Scene): () => void {
+  const prefilter = new PMREMGenerator(gl);
+  const room = new RoomEnvironment();
+  const target = prefilter.fromScene(room, ROOM_BLUR);
+  room.dispose();
+  prefilter.dispose();
+  scene.environment = target.texture;
+  scene.environmentIntensity = ROOM_INTENSITY;
+  return () => {
+    scene.environment = null;
+    target.dispose();
+  };
 }
