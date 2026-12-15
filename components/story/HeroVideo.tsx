@@ -5,8 +5,9 @@ import { useEffect, useRef } from "react";
 /**
  * The hero's animation, played as video in two parts. The intro (once): the hero render itself, blue fire kindling
  * in the eyes, then blue flames over the whole body out of which the live model steps. The idle (looped): the
- * dragon breathing and gently moving in the same view, the camera still — a seamless 20 s loop. The intro ends on
- * the idle's frame at IDLE_ENTRY_SECONDS, so the idle, loaded and parked there meanwhile, takes over without a jump.
+ * dragon breathing, looking from side to side and shifting its forearms over planted paws, the camera still (with no
+ * floor in view, any camera move reads as the dragon floating) — a seamless 14 s loop. The intro ends on the idle's
+ * frame at IDLE_ENTRY_SECONDS, so the idle, loaded and parked there meanwhile, takes over without a jump.
  * Video carries no transparency in Safari, so each file holds the picture twice, stacked: the colour on top
  * (already multiplied by its alpha) and the alpha below, as grey. A tiny WebGL shader puts the two back
  * together on a transparent canvas, so the hero's gradient, glow and particles show through as before.
