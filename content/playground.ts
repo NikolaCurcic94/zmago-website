@@ -757,6 +757,8 @@ export const TAIL_DROOP_DEG = 12;
  * by penetration depth (> 0.3 LDU over the tail as built): the sway out from the middle every 0.05 of the Tail
  * slider, at every 0.1 of Wings vertical the sliders allow at that swing; then made never to grow as the wings
  * swing further out, less 0.05 wherever it is cut. Every 0.05 of Wings horizontal.
+ * With the wings not swung, the left end is cut to 0.95: past 0.96 the tail tip touches the left wing when that is
+ * slightly raised (Wings vertical 0.2).
  */
 export const TAIL_WINGS_ENVELOPE: readonly (readonly [number, number, number])[] = [
   [-1.0, 0.1, 0.35], [-0.95, 0.1, 0.35], [-0.9, 0.45, 0.35], [-0.85, 0.8, 0.4],
@@ -764,7 +766,7 @@ export const TAIL_WINGS_ENVELOPE: readonly (readonly [number, number, number])[]
   [-0.6, 0.9, 0.55], [-0.55, 0.9, 0.55], [-0.5, 0.9, 0.65], [-0.45, 0.9, 0.7],
   [-0.4, 0.9, 0.75], [-0.35, 0.9, 0.8], [-0.3, 0.9, 0.85], [-0.25, 0.9, 1.0],
   [-0.2, 0.9, 1.0], [-0.15, 0.9, 1.0], [-0.1, 0.9, 1.0], [-0.05, 0.9, 1.0],
-  [0.0, 1.0, 1.0], [0.05, 0.9, 1.0], [0.1, 0.9, 1.0], [0.15, 0.9, 1.0],
+  [0.0, 0.95, 1.0], [0.05, 0.9, 1.0], [0.1, 0.9, 1.0], [0.15, 0.9, 1.0],
   [0.2, 0.9, 1.0], [0.25, 0.85, 1.0], [0.3, 0.85, 1.0], [0.35, 0.85, 1.0],
   [0.4, 0.85, 1.0], [0.45, 0.85, 1.0], [0.5, 0.85, 1.0], [0.55, 0.85, 1.0],
   [0.6, 0.85, 1.0], [0.65, 0.85, 1.0], [0.7, 0.85, 1.0], [0.75, 0.85, 1.0],
@@ -804,6 +806,8 @@ export function wingsHorizontalRangeForTail(tail: number): { back: number; forwa
  * Wings vertical turns both wings about the body's front–back axis (Z) through their shoulder ball,
  * Wings horizontal about the vertical axis (Y); `down` and `forward` are the directions in export space
  * that a positive angle turns the wing. Mirrored: one slider value moves both wings the same way.
+ * `levelDeg` is a fixed turn towards `down`: the export carries both wings 1.17° rolled to the dragon's left (its
+ * body is level), so the left one is raised and the right one lowered by that much, to mirror each other.
  */
 export const WINGS = [
   {
@@ -811,6 +815,7 @@ export const WINGS = [
     pivot: [1.9994, 1.4952, 6.5935],
     down: [0, 0, -1],
     forward: [0, -1, 0],
+    levelDeg: -1.17,
     pawIndex: 0,
     parts: [
       "14418.dat.012", "32803.dat.001", "3710.dat.001", "3024.dat.013", "3021.dat", "32803.dat", "3933.dat",
@@ -847,6 +852,7 @@ export const WINGS = [
     pivot: [1.0006, 1.4952, 6.5935],
     down: [0, 0, 1],
     forward: [0, 1, 0],
+    levelDeg: 1.17,
     pawIndex: 1,
     parts: [
       "14418.dat.015", "32803.dat.011", "32803.dat.013", "3024.dat.026", "3710.dat.002", "3934.dat.001",
@@ -878,7 +884,7 @@ export const WINGS = [
       "3023b.dat.007", "5091.dat.007", "35459.dat.004", "35459.dat.005",
     ],
   },
-] as const satisfies readonly { label: string; pivot: readonly number[]; down: readonly number[]; forward: readonly number[]; pawIndex: number; parts: readonly string[] }[];
+] as const satisfies readonly { label: string; pivot: readonly number[]; down: readonly number[]; forward: readonly number[]; levelDeg: number; pawIndex: number; parts: readonly string[] }[];
 
 /**
  * Shoulder range, the same for both wings (the smaller side), everything else neutral. Up, forward and
@@ -902,7 +908,8 @@ export const WING_UP_CUT_WHEN_BACK = 0.25;
  * surface sampling (each row, half its range and every midpoint between rows) and lowered where that found
  * contact. Every 0.05 of Wings vertical. On the current export the re-posed tail sits a little closer to the
  * left wing, so the back swing at Wings vertical 0 and 0.10 is cut to 0.95 and 0.93 (first contact with the
- * tail less 0.04); every other row is clear up to its old value.
+ * tail less 0.04); every other row is clear up to its old value. With the wings levelled (levelDeg) the left one
+ * grazes the tail in the last 2–4% of the back swing just below neutral: those rows are cut to 0.95 too.
  */
 export const WING_H_ENVELOPE: readonly (readonly [number, number, number])[] = [
   [-1.00, 0.00, 0.82], [-0.95, 0.10, 0.92], [-0.90, 0.19, 0.96],
@@ -911,7 +918,7 @@ export const WING_H_ENVELOPE: readonly (readonly [number, number, number])[] = [
   [-0.55, 0.37, 1.00], [-0.50, 0.39, 1.00], [-0.45, 0.37, 1.00],
   [-0.40, 0.39, 1.00], [-0.35, 0.44, 1.00], [-0.30, 0.58, 1.00],
   [-0.25, 0.58, 1.00], [-0.20, 0.57, 1.00], [-0.15, 0.57, 1.00],
-  [-0.10, 1.00, 1.00], [-0.05, 0.96, 1.00], [0.00, 0.95, 1.00],
+  [-0.10, 0.95, 1.00], [-0.05, 0.95, 1.00], [0.00, 0.95, 1.00],
   [0.05, 0.98, 0.75], [0.10, 0.93, 0.70], [0.15, 0.89, 0.65],
   [0.20, 0.69, 0.60], [0.25, 0.66, 0.56], [0.30, 0.63, 0.52],
   [0.35, 0.61, 0.47], [0.40, 0.57, 0.43], [0.45, 0.55, 0.40],

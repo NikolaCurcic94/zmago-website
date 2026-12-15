@@ -65,7 +65,7 @@ export function ModelEffects() {
     const diagonal = new Box3().setFromObject(scene).getSize(new Vector3()).length();
     ao.configuration.aoRadius = (diagonal || 1) * AO_RADIUS_FRACTION;
     ao.configuration.distanceFalloff = 1;
-    ao.configuration.intensity = 2.5; // visible seams, still soft rather than dirty
+    ao.configuration.intensity = 1.5; // soft contact shadows: more turns hollows black at low angles
     ao.configuration.color = new Color("#0f1019"); // the stage's own deep ink, not pure black
     ao.configuration.gammaCorrection = false; // OutputPass does colour space once, at the end
 
@@ -135,8 +135,7 @@ export function ModelEffects() {
     if (edges.enabled) {
       drawNormals(gl, scene, camera, pipeline);
       const { uniforms } = edges;
-      uniforms.near.value = camera.near;
-      uniforms.far.value = camera.far;
+      uniforms.unproject.value.copy(camera.projectionMatrixInverse);
       uniforms.upView.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
       keyLightFor(camera, uniforms.keyView.value).transformDirection(camera.matrixWorldInverse);
     }

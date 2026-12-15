@@ -285,7 +285,7 @@ export function tailJointQuaternion(value: number, rig: TailJointRig, target: Qu
   return rig.droop ? target.premultiply(rig.droop) : target;
 }
 
-export type WingRig = { pivot: Group; down: Vector3; forward: Vector3 };
+export type WingRig = { pivot: Group; down: Vector3; forward: Vector3; levelDeg: number };
 
 /**
  * One `jnt_wing_<side>` per wing on its shoulder ball, carrying the wing and its front leg — the
@@ -299,7 +299,7 @@ export function rigWings(model: Object3D, paws: (PawRig | null)[]): (WingRig | n
     if (paw) pivot.attach(paw.pivot);
     const toParent = pivot.parent!.getWorldQuaternion(new Quaternion()).invert();
     const axis = (v: readonly number[]) => new Vector3(v[0], v[1], v[2]).normalize().applyQuaternion(toParent);
-    return { pivot, down: axis(wing.down), forward: axis(wing.forward) };
+    return { pivot, down: axis(wing.down), forward: axis(wing.forward), levelDeg: wing.levelDeg };
   });
 }
 
@@ -309,12 +309,14 @@ const wingVertical = new Quaternion();
  * Shoulder orientation for Wings vertical (-1 down … 1 up) and Wings horizontal (-1 back … 1 forward):
  * the vertical turn first, then the horizontal one about the body's vertical axis. The further back
  * the wings swing, the less they may rise (down to 1 − WING_UP_CUT_WHEN_BACK of the up range).
+ * Each wing is levelled by its own levelDeg on top, within the same measured range.
  */
 export function wingQuaternion(vertical: number, horizontal: number, rig: WingRig, target: Quaternion): Quaternion {
   const v = MathUtils.clamp(vertical, -1, 1), h = MathUtils.clamp(horizontal, -1, 1);
   const up = WING_RANGE_DEG.up * (1 - WING_UP_CUT_WHEN_BACK * Math.max(0, -h));
   const downDeg = v < 0 ? -v * WING_RANGE_DEG.down : -v * up;
   const forwardDeg = h > 0 ? h * WING_RANGE_DEG.forward : h * WING_RANGE_DEG.back;
-  wingVertical.setFromAxisAngle(rig.down, MathUtils.degToRad(downDeg));
+  const levelled = MathUtils.clamp(downDeg + rig.levelDeg, -up, WING_RANGE_DEG.down);
+  wingVertical.setFromAxisAngle(rig.down, MathUtils.degToRad(levelled));
   return target.setFromAxisAngle(rig.forward, MathUtils.degToRad(forwardDeg)).multiply(wingVertical);
 }

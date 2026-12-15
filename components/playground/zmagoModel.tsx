@@ -40,11 +40,36 @@ const SLOPE_ROUGHNESS = 0.14;
 const COAT_ROUGHNESS = 0.04;
 /** A little above ABS's own 1.54: live, at screen size, true-to-life reflections read as too faint. */
 const REFLECTANCE_IOR = 1.7;
+/**
+ * The least a surface may face the viewer, as the cosine of the angle. The bricks' slightly bulged normals (see
+ * mergeByJoint) turn away from a camera level with a face; the coat would then mirror the dark floor of the room
+ * instead of showing the brick's colour, and the face would go black.
+ */
+const LEAST_FACING = 0.2;
+
+/** Bends normals that turn away from the viewer back to LEAST_FACING. */
+function keepFacing(material: MeshPhysicalMaterial): void {
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <normal_fragment_maps>",
+      /* glsl */ `#include <normal_fragment_maps>
+      {
+        vec3 toViewer = normalize(vViewPosition);
+        float facing = dot(normal, toViewer);
+        if (facing < ${LEAST_FACING.toFixed(2)}) {
+          vec3 across = normalize(normal - facing * toViewer);
+          normal = ${LEAST_FACING.toFixed(2)} * toViewer + ${Math.sqrt(1 - LEAST_FACING ** 2).toFixed(4)} * across;
+          nonPerturbedNormal = normal; // the clear coat's
+        }
+      }`,
+    );
+  };
+}
 
 function toPlastic(source: Material): Material {
   const plastic = PLASTICS.find(({ match }) => match.test(source.name));
   if (!plastic || !(source instanceof MeshStandardMaterial)) return source.clone();
-  return new MeshPhysicalMaterial({
+  const material = new MeshPhysicalMaterial({
     name: source.name,
     color: plastic.color,
     roughness: plastic.roughness + (/slope/i.test(source.name) ? SLOPE_ROUGHNESS : 0),
@@ -55,7 +80,10 @@ function toPlastic(source: Material): Material {
     ior: REFLECTANCE_IOR,
     side: source.side,
   });
+  keepFacing(material);
+  return material;
 }
+
 /**
  * The rigged Zmago: a clone of the loaded GLB scene (geometry shared) with its own plastic copies of the
  * materials — so the cached GLB stays pristine — and every joint pivot built on it. Bricks that always move
