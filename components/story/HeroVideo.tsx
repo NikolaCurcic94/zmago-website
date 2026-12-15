@@ -3,31 +3,37 @@
 import { useEffect, useRef } from "react";
 
 /**
- * The hero's animation: a seamless 19.5 s loop recorded from the live model (HeroModel), played as video.
+ * The hero's animation, played as video in two parts. The intro (once): the hero render itself, blue fire kindling
+ * in the eyes, then blue flames over the whole body out of which the live model steps. The idle (looped): the
+ * dragon breathing and gently moving in the same view, the camera still — a seamless 20 s loop. The intro ends on
+ * the idle's frame at IDLE_ENTRY_SECONDS, so the idle, loaded and parked there meanwhile, takes over without a jump.
  * Video carries no transparency in Safari, so each file holds the picture twice, stacked: the colour on top
  * (already multiplied by its alpha) and the alpha below, as grey. A tiny WebGL shader puts the two back
  * together on a transparent canvas, so the hero's gradient, glow and particles show through as before.
  * Hardware-decoded video and one textured square per new video frame: far lighter than drawing the 3D model.
  */
 
-type Variant = { src: string; type: string };
+type Variant = { intro: string; idle: string; type: string };
+
+/** Where in the idle loop the intro leaves off (frame 150 at 60 fps). */
+const IDLE_ENTRY_SECONDS = 2.5;
 
 /** Per size, best first: AV1 (Chrome, Edge, Firefox, Android), HEVC (Safari), H.264 (anything else). */
 const VARIANTS: Record<"small" | "large", Variant[]> = {
   small: [
-    { src: "/videos/hero-loop-960.webm", type: 'video/webm; codecs="av01.0.08M.08"' },
-    { src: "/videos/hero-loop-960-hevc.mp4", type: 'video/mp4; codecs="hvc1.1.6.L120.90"' },
-    { src: "/videos/hero-loop-960.mp4", type: 'video/mp4; codecs="avc1.640028"' },
+    { intro: "/videos/hero-idle-intro-960.webm", idle: "/videos/hero-idle-loop-960.webm", type: 'video/webm; codecs="av01.0.08M.08"' },
+    { intro: "/videos/hero-idle-intro-960-hevc.mp4", idle: "/videos/hero-idle-loop-960-hevc.mp4", type: 'video/mp4; codecs="hvc1.1.6.L123.90"' },
+    { intro: "/videos/hero-idle-intro-960.mp4", idle: "/videos/hero-idle-loop-960.mp4", type: 'video/mp4; codecs="avc1.64002A"' },
   ],
   large: [
-    { src: "/videos/hero-loop-1440.webm", type: 'video/webm; codecs="av01.0.12M.08"' },
-    { src: "/videos/hero-loop-1440-hevc.mp4", type: 'video/mp4; codecs="hvc1.1.6.L150.90"' },
-    { src: "/videos/hero-loop-1440.mp4", type: 'video/mp4; codecs="avc1.640032"' },
+    { intro: "/videos/hero-idle-intro-1440.webm", idle: "/videos/hero-idle-loop-1440.webm", type: 'video/webm; codecs="av01.0.13M.08"' },
+    { intro: "/videos/hero-idle-intro-1440-hevc.mp4", idle: "/videos/hero-idle-loop-1440-hevc.mp4", type: 'video/mp4; codecs="hvc1.1.6.L153.90"' },
+    { intro: "/videos/hero-idle-intro-1440.mp4", idle: "/videos/hero-idle-loop-1440.mp4", type: 'video/mp4; codecs="avc1.640033"' },
   ],
 };
 
 /**
- * Device pixels the dragon's box spans from which the 1440 px file is worth its extra ~0.8 MB (high-density desktop
+ * Device pixels the dragon's box spans from which the 1440 px file is worth its extra ~2.6 MB (high-density desktop
  * screens). Phones (up to ~1300 px across even at 3×) and tablets keep the 960 px one.
  */
 const LARGE_FROM = 1400;
@@ -120,13 +126,20 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const video = document.createElement("video");
-    video.muted = true;
-    video.defaultMuted = true;
-    video.loop = true;
-    video.playsInline = true;
-    video.setAttribute("playsinline", "");
-    video.preload = "auto";
+    const makeVideo = (loop: boolean) => {
+      const element = document.createElement("video");
+      element.muted = true;
+      element.defaultMuted = true;
+      element.loop = loop;
+      element.playsInline = true;
+      element.setAttribute("playsinline", "");
+      element.preload = "auto";
+      return element;
+    };
+    const intro = makeVideo(false);
+    const idle = makeVideo(true);
+    // The one being shown (and played): the intro first, the idle once the intro has ended.
+    let video = intro;
     videoRef.current = video;
 
     let disposed = false;
@@ -156,21 +169,40 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
     };
     const onMetadata = () => {
       // The drawing buffer at the video's own size (one half of it); CSS scales it to the dragon's box.
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight / 2;
+      canvas.width = intro.videoWidth;
+      canvas.height = intro.videoHeight / 2;
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
     const play = () => {
       if (activeRef.current && !document.hidden) video.play().catch(fail);
     };
     const onVisibility = () => (document.hidden ? video.pause() : play());
+    // The idle loads once the intro can play (the intro comes first), then waits at the intro's last moment.
+    const loadIdle = () => {
+      idle.src = variant.idle;
+    };
+    const parkIdle = () => {
+      idle.currentTime = IDLE_ENTRY_SECONDS;
+    };
+    // Intro over: show and play the idle (the last intro frame stays on the canvas until it can).
+    const toIdle = () => {
+      video = idle;
+      videoRef.current = idle;
+      lastTime = -1;
+      if (idle.readyState >= 2) play();
+      else idle.addEventListener("canplay", play, { once: true });
+    };
 
-    video.addEventListener("loadedmetadata", onMetadata);
-    video.addEventListener("canplay", play, { once: true });
-    video.addEventListener("error", fail);
+    intro.addEventListener("loadedmetadata", onMetadata);
+    intro.addEventListener("canplay", play, { once: true });
+    intro.addEventListener("canplay", loadIdle, { once: true });
+    intro.addEventListener("ended", toIdle, { once: true });
+    idle.addEventListener("loadedmetadata", parkIdle, { once: true });
+    intro.addEventListener("error", fail);
+    idle.addEventListener("error", fail);
     canvas.addEventListener("webglcontextlost", fail);
     document.addEventListener("visibilitychange", onVisibility);
-    video.src = variant.src;
+    intro.src = variant.intro;
     loopControl.current.start();
 
     return () => {
@@ -179,10 +211,13 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
       loopControl.current = null;
       document.removeEventListener("visibilitychange", onVisibility);
       canvas.removeEventListener("webglcontextlost", fail);
-      video.removeEventListener("error", fail);
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      for (const element of [intro, idle]) {
+        element.removeEventListener("error", fail);
+        element.removeEventListener("canplay", play);
+        element.pause();
+        element.removeAttribute("src");
+        element.load();
+      }
       videoRef.current = null;
     };
   }, []);
