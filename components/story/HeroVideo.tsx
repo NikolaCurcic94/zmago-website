@@ -12,6 +12,8 @@ import { useEffect, useRef } from "react";
  * (already multiplied by its alpha) and the alpha below, as grey. A tiny WebGL shader puts the two back
  * together on a transparent canvas, so the hero's gradient, glow and particles show through as before.
  * Hardware-decoded video and one textured square per new video frame: far lighter than drawing the 3D model.
+ * iOS (Safari, and Chrome there, which is Safari underneath) loads no more than a video's metadata until play() is
+ * called, so nothing here may wait for "canplay" before calling it.
  */
 
 type Variant = { intro: string; idle: string; type: string };
@@ -58,10 +60,15 @@ void main() {
   gl_FragColor = vec4(min(colour, vec3(alpha)), alpha);
 }`;
 
-function pickVariant(boxWidth: number): Variant | null {
+/** iPhone and iPad, in any browser. */
+const isIOS = () => CSS.supports("-webkit-touch-callout", "none");
+
+/** The formats this browser says it plays, best first. iOS goes straight to its native HEVC, never to WebM. */
+function playableVariants(boxWidth: number): Variant[] {
   const probe = document.createElement("video");
   const size = boxWidth * window.devicePixelRatio >= LARGE_FROM ? "large" : "small";
-  return VARIANTS[size].find((variant) => probe.canPlayType(variant.type) !== "") ?? null;
+  const ios = isIOS();
+  return VARIANTS[size].filter((variant) => !(ios && variant.type.startsWith("video/webm")) && probe.canPlayType(variant.type) !== "");
 }
 
 function compile(gl: WebGLRenderingContext, type: number, source: string): WebGLShader | null {
@@ -77,16 +84,15 @@ type HeroVideoProps = {
   active: boolean;
   /** First frame drawn: the hero can cross-fade to it. */
   onReady: () => void;
-  /** Cannot play here (no WebGL, no codec, autoplay refused, load error): the still render stays. */
+  /** Cannot play here (no WebGL, no codec, load error): the still render stays. */
   onFail: () => void;
 };
 
 export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const activeRef = useRef(active);
   const callbacks = useRef({ onReady, onFail });
-  const loopControl = useRef<{ start: () => void; stop: () => void } | null>(null);
+  const playback = useRef<{ start: () => void; stop: () => void } | null>(null);
   useEffect(() => {
     callbacks.current = { onReady, onFail };
   }, [onReady, onFail]);
@@ -99,9 +105,9 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
       callbacks.current.onFail();
     };
 
-    const variant = pickVariant(canvas.clientWidth);
+    const variants = playableVariants(canvas.clientWidth);
     const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
-    if (!variant || !gl) return fail(variant ? "no WebGL" : "no playable video format");
+    if (!variants.length || !gl) return fail(gl ? "no playable video format" : "no WebGL");
 
     // A remount (React's development double run) gets the same context back: it must still be alive.
     if (gl.isContextLost()) return fail("context lost");
@@ -135,103 +141,145 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
       element.playsInline = true;
       element.setAttribute("playsinline", "");
       element.preload = "auto";
+      // In the page, though unseen: iOS may not keep decoding a video that belongs to no document.
+      element.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none";
+      canvas.after(element);
       return element;
     };
     const intro = makeVideo(false);
     const idle = makeVideo(true);
-    // The one being shown (and played): the intro first, the idle once the intro has ended.
-    let video = intro;
-    videoRef.current = video;
+    // Drawn and played: the intro first, then the idle. At the hand-over the idle plays while the intro's last frame is
+    // still shown, until the idle has a moving frame to draw.
+    let shown = intro;
+    let playing = intro;
 
     let disposed = false;
     let drawn = false;
+    let variantIndex = 0;
     let frameRequest = 0;
     let lastTime = -1;
     // Checked once per display frame; the texture is uploaded only when the video has moved on to a new frame.
     const tick = () => {
       frameRequest = requestAnimationFrame(tick);
-      if (disposed || video.readyState < 2 || (drawn && video.currentTime === lastTime)) return;
-      lastTime = video.currentTime;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+      if (shown !== playing && playing.readyState >= 2 && !playing.seeking && playing.currentTime > IDLE_ENTRY_SECONDS) {
+        shown = playing;
+        lastTime = -1;
+      }
+      if (disposed || shown.readyState < 2 || (drawn && shown.currentTime === lastTime)) return;
+      lastTime = shown.currentTime;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, shown);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      if (!drawn) {
+      // Revealed once the video is really moving: the first frames iOS hands over can still be empty.
+      if (!drawn && shown.currentTime > 0) {
         drawn = true;
         callbacks.current.onReady();
       }
     };
-    loopControl.current = {
+
+    const play = () => {
+      if (disposed || !activeRef.current || document.hidden) return;
+      playing.play().catch((error: DOMException) => {
+        // Autoplay refused (iOS Low Power Mode): the still render stays until the first touch or key, then it plays.
+        // Anything else is either a pause() that came before playback began, or a load error, handled by onError.
+        if (!disposed && error.name === "NotAllowedError") waitForGesture();
+      });
+    };
+    const onGesture = () => {
+      stopWaiting();
+      play();
+    };
+    const waitForGesture = () => {
+      document.addEventListener("click", onGesture);
+      document.addEventListener("touchend", onGesture);
+      document.addEventListener("keydown", onGesture);
+    };
+    const stopWaiting = () => {
+      document.removeEventListener("click", onGesture);
+      document.removeEventListener("touchend", onGesture);
+      document.removeEventListener("keydown", onGesture);
+    };
+    playback.current = {
       start: () => {
         if (!frameRequest) frameRequest = requestAnimationFrame(tick);
+        play();
       },
       stop: () => {
         cancelAnimationFrame(frameRequest);
         frameRequest = 0;
+        playing.pause();
       },
     };
+
     const onMetadata = () => {
       // The drawing buffer at the video's own size (one half of it); CSS scales it to the dragon's box.
       canvas.width = intro.videoWidth;
       canvas.height = intro.videoHeight / 2;
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
-    const play = () => {
-      if (activeRef.current && !document.hidden) video.play().catch(fail);
-    };
-    const onVisibility = () => (document.hidden ? video.pause() : play());
-    // The idle loads once the intro can play (the intro comes first), then waits at the intro's last moment.
+    const onVisibility = () => (document.hidden ? playing.pause() : play());
+    // The idle loads once the intro is playing (the intro comes first), then waits at the intro's last moment.
     const loadIdle = () => {
-      idle.src = variant.idle;
+      idle.src = variants[variantIndex].idle;
     };
     const parkIdle = () => {
       idle.currentTime = IDLE_ENTRY_SECONDS;
+      // iOS fetches the rest only once played: a moment's play, then back to the parking spot.
+      if (!isIOS()) return;
+      idle.play().then(
+        () => {
+          if (disposed || playing === idle) return;
+          idle.pause();
+          idle.currentTime = IDLE_ENTRY_SECONDS;
+        },
+        () => {},
+      );
     };
-    // Intro over: show and play the idle (the last intro frame stays on the canvas until it can).
     const toIdle = () => {
-      video = idle;
-      videoRef.current = idle;
-      lastTime = -1;
-      if (idle.readyState >= 2) play();
-      else idle.addEventListener("canplay", play, { once: true });
+      playing = idle;
+      play();
+    };
+    const onError = (event: Event) => {
+      // A format the browser claimed but cannot play: on to the next one, as long as nothing is shown yet.
+      if (!drawn && event.target === intro && variantIndex + 1 < variants.length) {
+        variantIndex += 1;
+        intro.src = variants[variantIndex].intro;
+        play();
+      } else fail(intro.error ?? idle.error);
     };
 
     intro.addEventListener("loadedmetadata", onMetadata);
-    intro.addEventListener("canplay", play, { once: true });
-    intro.addEventListener("canplay", loadIdle, { once: true });
+    intro.addEventListener("playing", loadIdle, { once: true });
     intro.addEventListener("ended", toIdle, { once: true });
     idle.addEventListener("loadedmetadata", parkIdle, { once: true });
-    intro.addEventListener("error", fail);
-    idle.addEventListener("error", fail);
+    intro.addEventListener("error", onError);
+    idle.addEventListener("error", onError);
     canvas.addEventListener("webglcontextlost", fail);
     document.addEventListener("visibilitychange", onVisibility);
-    intro.src = variant.intro;
-    loopControl.current.start();
+    intro.src = variants[variantIndex].intro;
+    if (activeRef.current) playback.current.start();
 
     return () => {
       disposed = true;
-      loopControl.current?.stop();
-      loopControl.current = null;
+      playback.current?.stop();
+      playback.current = null;
+      stopWaiting();
       document.removeEventListener("visibilitychange", onVisibility);
       canvas.removeEventListener("webglcontextlost", fail);
       for (const element of [intro, idle]) {
-        element.removeEventListener("error", fail);
-        element.removeEventListener("canplay", play);
+        element.removeEventListener("error", onError);
         element.pause();
         element.removeAttribute("src");
         element.load();
+        element.remove();
       }
-      videoRef.current = null;
     };
   }, []);
 
   // On screen it plays, off screen it pauses (the last frame stays on the canvas).
   useEffect(() => {
     activeRef.current = active;
-    const video = videoRef.current;
-    if (active) loopControl.current?.start();
-    else loopControl.current?.stop();
-    if (!video || video.readyState < 2) return;
-    if (active && !document.hidden) video.play().catch(() => callbacks.current.onFail());
-    else video.pause();
+    if (active) playback.current?.start();
+    else playback.current?.stop();
   }, [active]);
 
   return <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} aria-hidden="true" />;
