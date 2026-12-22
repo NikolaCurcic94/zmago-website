@@ -3,8 +3,8 @@
 import { useEffect, useRef } from "react";
 
 /**
- * The hero's animation, played as video in two parts. The intro (once): the hero render itself, blue fire kindling
- * in the eyes, then blue flames over the whole body out of which the live model steps. The idle (looped): the
+ * The hero's animation, played as video in two parts. The intro (once): the hero render arriving out of
+ * the distance, blue fire kindling in its eyes, then blue flames over the whole body out of which the live model steps. The idle (looped): the
  * dragon breathing, looking from side to side and shifting its forearms over planted paws, the camera still (with no
  * floor in view, any camera move reads as the dragon floating) — a seamless 14 s loop. The intro ends on the idle's
  * frame at IDLE_ENTRY_SECONDS, so the idle, loaded and parked there meanwhile, takes over without a jump.
@@ -13,10 +13,32 @@ import { useEffect, useRef } from "react";
  * together on a transparent canvas, so the hero's gradient, glow and particles show through as before.
  * Hardware-decoded video and one textured square per new video frame: far lighter than drawing the 3D model.
  * iOS (Safari, and Chrome there, which is Safari underneath) loads no more than a video's metadata until play() is
- * called, so nothing here may wait for "canplay" before calling it.
+ * called, so there a moment's play starts the download.
+ * Slow connections: the intro starts only once it is loaded in full, so it never stalls half-way through the arrival.
+ * Until then (at most START_TIMEOUT_MS, none on a connection the browser reports as slow) the still render stands in;
+ * once it does, there is no hurry: the video takes over only when the idle loop is loaded as well, so the dragon
+ * never waits, frozen, between the two.
  */
 
 type Variant = { intro: string; idle: string; type: string };
+
+/** Where in the intro the dragon has arrived (frame 138 at 60 fps): from here it matches the still render exactly. */
+const ARRIVED_SECONDS = 2.3;
+
+/** How long the intro may take to start before the still render stands in for it. */
+const START_TIMEOUT_MS = 2500;
+
+/** The browser reports a slow connection (Chrome, Edge, Android; Safari does not say): the still render at once. */
+function slowConnection(): boolean {
+  const type = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection?.effectiveType;
+  return type === "slow-2g" || type === "2g" || type === "3g";
+}
+
+/** Loaded to its end. (Not readyState 4: Chrome reports that too early on a slow connection.) */
+function loaded(video: HTMLVideoElement): boolean {
+  const { buffered, duration } = video;
+  return buffered.length > 0 && duration > 0 && buffered.end(buffered.length - 1) >= duration - 0.05;
+}
 
 /** Where in the idle loop the intro leaves off (frame 150 at 60 fps). */
 const IDLE_ENTRY_SECONDS = 2.5;
@@ -80,22 +102,27 @@ function compile(gl: WebGLRenderingContext, type: number, source: string): WebGL
 }
 
 type HeroVideoProps = {
-  /** The hero is on screen: play. Off screen the video is paused. */
+  /** The hero is on screen and the visitor has entered: play. Until then the intro only loads; later it is paused. */
   active: boolean;
-  /** First frame drawn: the hero can cross-fade to it. */
+  /** First frame drawn. */
   onReady: () => void;
+  /**
+   * Not started yet (autoplay refused, slow connection): show the still render meanwhile. If the video can play
+   * later, it skips the arrival and takes over on the frame that matches the render.
+   */
+  onDelay: () => void;
   /** Cannot play here (no WebGL, no codec, load error): the still render stays. */
   onFail: () => void;
 };
 
-export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
+export function HeroVideo({ active, onReady, onDelay, onFail }: HeroVideoProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const activeRef = useRef(active);
-  const callbacks = useRef({ onReady, onFail });
+  const callbacks = useRef({ onReady, onDelay, onFail });
   const playback = useRef<{ start: () => void; stop: () => void } | null>(null);
   useEffect(() => {
-    callbacks.current = { onReady, onFail };
-  }, [onReady, onFail]);
+    callbacks.current = { onReady, onDelay, onFail };
+  }, [onReady, onDelay, onFail]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -155,6 +182,11 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
 
     let disposed = false;
     let drawn = false;
+    // The intro has been started for good (a priming play on iOS does not count).
+    let begun = false;
+    // The still render is standing in: the intro starts from where the dragon has arrived.
+    let delayed = false;
+    let startTimer = 0;
     let variantIndex = 0;
     let frameRequest = 0;
     let lastTime = -1;
@@ -165,30 +197,74 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
         shown = playing;
         lastTime = -1;
       }
-      if (disposed || shown.readyState < 2 || (drawn && shown.currentTime === lastTime)) return;
+      if (disposed || !begun || shown.readyState < 2 || (drawn && shown.currentTime === lastTime)) return;
+      // Nothing is drawn until the video is really moving: the first frames iOS hands over can still be empty.
+      if (!drawn && (shown.seeking || shown.currentTime <= (delayed ? ARRIVED_SECONDS : 0))) return;
       lastTime = shown.currentTime;
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, shown);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      // Revealed once the video is really moving: the first frames iOS hands over can still be empty.
-      if (!drawn && shown.currentTime > 0) {
+      if (!drawn) {
         drawn = true;
+        window.clearTimeout(startTimer);
         callbacks.current.onReady();
       }
     };
 
+    const delay = () => {
+      if (disposed || drawn || begun || delayed) return;
+      delayed = true;
+      callbacks.current.onDelay();
+    };
+    // The intro, once fully loaded: from the start, or, if the still stands in, from where the dragon has arrived and
+    // only with the idle loaded too. The idle starts loading once the intro is.
+    const begin = () => {
+      if (begun || disposed || !loaded(intro)) return;
+      if (!idle.src) idle.src = variants[variantIndex].idle;
+      if (!activeRef.current || document.hidden || (delayed && !loaded(idle))) return;
+      begun = true;
+      window.clearTimeout(startTimer);
+      const from = delayed ? ARRIVED_SECONDS : 0;
+      if (intro.currentTime !== from) intro.currentTime = from;
+      play();
+    };
     const play = () => {
       if (disposed || !activeRef.current || document.hidden) return;
+      if (!begun) return begin();
       playing.play().catch((error: DOMException) => {
-        // Autoplay refused (iOS Low Power Mode): the still render stays until the first touch or key, then it plays.
+        // Autoplay refused (iOS Low Power Mode): the still render stands in until the first touch or key, then it plays.
         // Anything else is either a pause() that came before playback began, or a load error, handled by onError.
-        if (!disposed && error.name === "NotAllowedError") waitForGesture();
+        if (disposed || error.name !== "NotAllowedError") return;
+        if (!drawn) {
+          begun = false;
+          delay();
+        }
+        waitForGesture();
       });
+    };
+    // iOS fetches a video only once it is played: a moment's play, then back to the start.
+    const prime = () => {
+      if (!isIOS() || begun) return;
+      intro.play().then(
+        () => {
+          if (disposed || begun) return;
+          intro.pause();
+          intro.currentTime = 0;
+        },
+        (error: DOMException) => {
+          if (!disposed && error.name === "NotAllowedError") waitForGesture();
+        },
+      );
     };
     const onGesture = () => {
       stopWaiting();
-      play();
+      if (begun) play();
+      else {
+        prime();
+        begin();
+      }
     };
     const waitForGesture = () => {
+      stopWaiting();
       document.addEventListener("click", onGesture);
       document.addEventListener("touchend", onGesture);
       document.addEventListener("keydown", onGesture);
@@ -201,9 +277,12 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
     playback.current = {
       start: () => {
         if (!frameRequest) frameRequest = requestAnimationFrame(tick);
+        window.clearTimeout(startTimer);
+        if (!drawn && !begun) startTimer = window.setTimeout(delay, slowConnection() ? 0 : START_TIMEOUT_MS);
         play();
       },
       stop: () => {
+        window.clearTimeout(startTimer);
         cancelAnimationFrame(frameRequest);
         frameRequest = 0;
         playing.pause();
@@ -215,12 +294,14 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
       canvas.width = intro.videoWidth;
       canvas.height = intro.videoHeight / 2;
       gl.viewport(0, 0, canvas.width, canvas.height);
+      prime();
+    };
+    // Playback caught up with the download after all (a connection that dropped): the still render takes over.
+    const onStall = () => {
+      if (begun && shown === intro && playing === intro && !intro.seeking && !intro.ended) fail("stalled");
     };
     const onVisibility = () => (document.hidden ? playing.pause() : play());
-    // The idle loads once the intro is playing (the intro comes first), then waits at the intro's last moment.
-    const loadIdle = () => {
-      idle.src = variants[variantIndex].idle;
-    };
+    // The idle loads once the intro is loaded (the intro comes first: begin), then waits at the intro's last moment.
     const parkIdle = () => {
       idle.currentTime = IDLE_ENTRY_SECONDS;
       // iOS fetches the rest only once played: a moment's play, then back to the parking spot.
@@ -248,7 +329,8 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
     };
 
     intro.addEventListener("loadedmetadata", onMetadata);
-    intro.addEventListener("playing", loadIdle, { once: true });
+    for (const element of [intro, idle]) for (const type of ["progress", "canplaythrough", "loadeddata"]) element.addEventListener(type, begin);
+    intro.addEventListener("waiting", onStall);
     intro.addEventListener("ended", toIdle, { once: true });
     idle.addEventListener("loadedmetadata", parkIdle, { once: true });
     intro.addEventListener("error", onError);
@@ -267,6 +349,8 @@ export function HeroVideo({ active, onReady, onFail }: HeroVideoProps) {
       canvas.removeEventListener("webglcontextlost", fail);
       for (const element of [intro, idle]) {
         element.removeEventListener("error", onError);
+        for (const type of ["progress", "canplaythrough", "loadeddata"]) element.removeEventListener(type, begin);
+        element.removeEventListener("waiting", onStall);
         element.pause();
         element.removeAttribute("src");
         element.load();

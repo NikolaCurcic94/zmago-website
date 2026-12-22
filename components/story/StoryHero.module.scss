@@ -89,12 +89,12 @@ $hero-art-right: max(#{$gutter}, calc((100% - #{$max-width}) / 2 + #{$gutter}));
   }
 }
 
-// With the animation on: the approach is over, so the render holds its final frame without the animation
-// (an animation's fill would pin its opacity), and can then fade out under the video.
+// The still render stands in where the video cannot play. If the video starts after all, it takes over on an identical
+// frame: the render drops its animation (an animation's fill would pin its opacity) and fades out underneath.
 .story-hero__dragon--settled {
   animation: none;
   filter: drop-shadow(0 30px 50px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 72px rgba(150, 138, 224, 0.22));
-  transition: opacity 1.2s ease;
+  transition: opacity 0.4s ease;
 
   // Phones, tablets and iOS end their (lite) approach without filters; keep it that way.
   @media (max-width: #{$bp-desktop - 1px}) {
@@ -110,7 +110,7 @@ $hero-art-right: max(#{$gutter}, calc((100% - #{$max-width}) / 2 + #{$gutter}));
   opacity: 0;
 }
 
-// The animation (HeroVideo): the render's exact box on every screen, cross-faded in once its first frame is drawn.
+// The animation (HeroVideo): the render's exact box on every screen. It brings its own arrival, so no fade here.
 .story-hero__live {
   position: absolute;
   right: $hero-art-right;
@@ -119,8 +119,6 @@ $hero-art-right: max(#{$gutter}, calc((100% - #{$max-width}) / 2 + #{$gutter}));
   aspect-ratio: 3 / 2;
   z-index: 5;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 1.2s ease;
 
   @media (max-width: #{$bp-desktop - 1px}) {
     right: 0;
@@ -131,10 +129,6 @@ $hero-art-right: max(#{$gutter}, calc((100% - #{$max-width}) / 2 + #{$gutter}));
     right: $gutter;
     width: $hero-art-tablet;
   }
-}
-
-.story-hero__live--ready {
-  opacity: 1;
 }
 
 .story-hero__shade {

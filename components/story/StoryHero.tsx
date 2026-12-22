@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { images } from "@/content/images";
 import { IDEAS_URL } from "@/content/site";
 import { ButtonLink } from "@/components/ui/ButtonLink";
@@ -9,9 +9,6 @@ import { useDisclaimer } from "@/components/layout/DisclaimerProvider";
 import { HeroParticles } from "./HeroParticles";
 import { HeroVideo } from "./HeroVideo";
 import styles from "./StoryHero.module.scss";
-
-/** The render's approach animation (StoryHero.module.scss, zm-approach), plus a little slack. */
-const APPROACH_MS = 2100;
 
 /**
  * The animation (a video of the live model, see HeroVideo) is an enhancement on every screen: reduced motion,
@@ -30,36 +27,28 @@ function wantsAnimation(): boolean {
   }
 }
 
+let animated: boolean | undefined;
+/** Asked once per page load. */
+const getAnimated = () => (animated ??= wantsAnimation());
+const subscribeNever = () => () => {};
+
+const HERO_ALT = "Zmago the Dragon, LEGO model, three-quarter view";
+
 export function StoryHero() {
-  // The dragon approaches once the visitor has passed the disclaimer gate.
+  // The dragon arrives once the visitor has passed the disclaimer gate; its video loads behind the gate.
   const { entered } = useDisclaimer();
   const sectionRef = useRef<HTMLElement>(null);
-  // live: mount the video (loads in the background); ready: its first frame is drawn, cross-fade to it; visible: play it.
-  const [live, setLive] = useState(false);
+  // null: not known yet (server render).
+  const animate = useSyncExternalStore<boolean | null>(subscribeNever, getAnimated, () => null);
+  // ready: the video is showing; delayed: it could not start in time, the still render stands in; failed: still render only.
   const [ready, setReady] = useState(false);
+  const [delayed, setDelayed] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [visible, setVisible] = useState(true);
   const onReady = useCallback(() => setReady(true), []);
-  const onFail = useCallback(() => setLive(false), []);
-
-  // After the page has loaded and the render has finished its approach, in idle time: start the video.
-  useEffect(() => {
-    if (!entered || !wantsAnimation()) return;
-    let timer = 0;
-    let idle = 0;
-    const start = () => {
-      timer = window.setTimeout(() => {
-        if ("requestIdleCallback" in window) idle = window.requestIdleCallback(() => setLive(true), { timeout: 3000 });
-        else setLive(true);
-      }, APPROACH_MS);
-    };
-    if (document.readyState === "complete") start();
-    else window.addEventListener("load", start, { once: true });
-    return () => {
-      window.removeEventListener("load", start);
-      window.clearTimeout(timer);
-      if (idle) window.cancelIdleCallback(idle);
-    };
-  }, [entered]);
+  const onDelay = useCallback(() => setDelayed(true), []);
+  const onFail = useCallback(() => setFailed(true), []);
+  const live = animate === true && !failed;
 
   // Off screen the video is paused.
   useEffect(() => {
@@ -70,35 +59,37 @@ export function StoryHero() {
     return () => observer.disconnect();
   }, [live]);
 
-  const showLive = entered && live;
-  const dragonClass = [styles["story-hero__dragon"], showLive && styles["story-hero__dragon--settled"], showLive && ready && styles["story-hero__dragon--hidden"]]
+  const showStill = entered && animate !== null && (!live || delayed);
+  // Under the video, once it shows, the render holds its final frame and fades away. If the video fails, the render
+  // takes over with its own approach.
+  const dragonClass = [styles["story-hero__dragon"], ready && live && styles["story-hero__dragon--settled"], ready && live && styles["story-hero__dragon--hidden"]]
     .filter(Boolean)
     .join(" ");
 
   return (
     <section ref={sectionRef} className={styles["story-hero"]}>
       <HeroParticles />
-      {entered && (
+      {showStill && (
         <Image
           src={images.hero.src}
           width={images.hero.width}
           height={images.hero.height}
-          alt="Zmago the Dragon, LEGO model, three-quarter view"
+          alt={HERO_ALT}
           className={dragonClass}
           sizes="(max-width: 699px) 100vw, (max-width: 1023px) 70vw, (max-width: 1272px) 68vw, 865px"
           loading="eager"
           fetchPriority="high"
         />
       )}
-      {showLive && (
-        <div className={ready ? `${styles["story-hero__live"]} ${styles["story-hero__live--ready"]}` : styles["story-hero__live"]} aria-hidden="true">
-          <LiveBoundary>
-            <HeroVideo active={visible} onReady={onReady} onFail={onFail} />
+      {live && (
+        <div className={styles["story-hero__live"]} {...(showStill ? { "aria-hidden": true } : { role: "img", "aria-label": HERO_ALT })}>
+          <LiveBoundary onError={onFail}>
+            <HeroVideo active={entered && visible} onReady={onReady} onDelay={onDelay} onFail={onFail} />
           </LiveBoundary>
         </div>
       )}
       <div className={styles["story-hero__shade"]} aria-hidden="true" />
-      {entered && <div className={styles["story-hero__glow"]} aria-hidden="true" />}
+      {(showStill || ready) && <div className={styles["story-hero__glow"]} aria-hidden="true" />}
       <div className={styles["story-hero__content"]}>
         <div className={styles["story-hero__kicker"]}>
           <span className={styles["story-hero__kicker-line"]} aria-hidden="true" />
@@ -123,12 +114,16 @@ export function StoryHero() {
   );
 }
 
-/** If the animation fails unexpectedly, drop it quietly: the still render stays. */
-class LiveBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+/** If the animation fails unexpectedly, drop it quietly: the still render takes its place. */
+class LiveBoundary extends Component<{ children: ReactNode; onError: () => void }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError();
   }
 
   render() {
